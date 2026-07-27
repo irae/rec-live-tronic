@@ -194,6 +194,11 @@ stream-gap tracking** (scope reserved, design pending) was inserted after
 Phase 6b; the former Phase 7 (audio-only) is now **Phase 8** and the former
 Phase 8 (candidates) is now **Phase 9**.
 
+**Renumbering note (2026-07-27).** A new **Phase 8 — synthetic regression
+fixtures from real-data investigations** (scope reserved, design pending) was
+inserted after Phase 7; the former Phase 8 (audio-only) is now **Phase 9** and
+the former Phase 9 (candidates) is now **Phase 10**.
+
 **Versioning convention.** Completing Phase N bumps `package.json`'s `version`
 to `0.N.0` (release-facing name: Beta N — see `CHANGELOG.md`). Phases 0–5 are
 shipped, so the current version is `0.5.0`; completing **Phase 6a** ends by
@@ -544,7 +549,44 @@ and cut-extraction pipelines (commit `4427cda`, and the `remux.ts` equivalent
 of and honest about those gaps, not just handling them safely at the file
 level. No schema, API shape, or implementation sequence is decided here.
 
-### Phase 8 — audio-only
+### Phase 8 — synthetic regression fixtures from real-data investigations
+
+**Not yet planned in detail — scope reserved, design pending.** Make deliberate
+and repeatable a pattern this project has already been using ad hoc: real
+production bugs get root-caused by pulling the actual affected media down over
+SSH and inspecting it with ffprobe/ffmpeg against real evidence, but the lasting
+deliverable is a small, synthetic, git-committable fixture that reproduces the
+*same* failure mode so future regression runs never depend on slow, large,
+un-committable production files. Two such fixtures already exist as precedent —
+`test/fixtures/discontinuous-two-segment.ts` (the stream-count dedup bug) and a
+synthesized ~40-second video-stall MPEG-TS built inline in
+`test/unit/cut-extract.test.ts` and `test/unit/remux.test.ts` (the PTS-gap
+preservation bug) — but the practice was never generalized or written down.
+
+This phase has two halves. First, a **retrospective sweep**: walk `git log`,
+`CHANGELOG.md`, and whatever agent/session history is actually accessible to
+compile every past bug in the project's whole history that was root-caused
+against real production data, and for each decide whether a faithful synthetic
+fixture already proves it (failing under the pre-fix code, passing under the
+fix) or whether it was only ever confirmed against real files fetched ad hoc and
+never preserved — producing an inventory of the fixtures that exist and the gaps
+that remain. Second, a **standing methodology** for all future investigations of
+this kind: root-causing still starts by confirming the real root cause against
+real affected files, but the investigating agent must also hand off a small
+synthetic fixture proven to actually fail against the code exactly as it stood
+immediately before the fix — a verified faithful stand-in, not a merely
+plausible-looking synthetic file — after which subsequent development and
+regression/functional testing rely on the fixture alone rather than re-fetching
+production data.
+
+The eventual implementation should record this in two places: `spec.md` stating
+that this project's functional/regression tests are expected to be built this
+way, and `AGENTS.md` gaining a best-practice entry for the two-step workflow
+(prove against real data once, then hand off a small faithful fixture for
+everyone after). None of that doc content — nor any fixture schema, naming
+convention, tooling, or backfill order — is decided here.
+
+### Phase 9 — audio-only
 
 **Complexity: Medium.** Audio-only capture and playback, rolled out
 feature-by-feature behind a global toggle. Later-phase summary depth.
@@ -563,7 +605,7 @@ feature-by-feature behind a global toggle. Later-phase summary depth.
   in Phase 4 (video-only until this phase); audio-only entries become available
   here.
 
-### Phase 9 — candidates (research)
+### Phase 10 — candidates (research)
 
 **Complexity: unknown — research first, plan after.** Bulk-import a broadcast
 schedule and promote entries to recordings. Framed by the owner as **open
