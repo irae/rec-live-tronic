@@ -4,8 +4,23 @@ import { rename, rm } from "node:fs/promises";
 
 const execFileAsync = promisify(execFile);
 
+// -copyts is load-bearing and non-obvious. Real streamlink captures (concatenated
+// HLS segments) contain video PTS discontinuities. Without -copyts, ffmpeg's
+// default mpegts timestamp handling "corrects" any jump past its discontinuity
+// threshold by packing packets contiguously -- collapsing gaps out of the
+// timeline (or, for backward jumps, adding a compensating offset that inflates
+// it). Verified against two real production sources: a source with 15 forward
+// video stalls (5s-40s each, ~185s total) remuxed without -copyts collapsed 14
+// of them, leaving output 10s shorter than source; with -copyts every one of
+// the 15 gaps reappears in the output at its original magnitude. A second
+// source with two ~20s/~15s backward PTS resets remuxed without -copyts came
+// out 35s LONGER than the source; with -copyts it matches within 0.001s.
+// This is a no-seek, whole-file remux (unlike cut-extract.ts's trimmed
+// extraction), so there's no seek point to re-base -- -start_at_zero and
+// -output_ts_offset don't apply here. -avoid_negative_ts make_zero clamps any
+// small negative-timestamp artifact from stream start offsets.
 export function buildRemuxArgv(sourcePath: string, outputPath: string): string[] {
-  return ["-y", "-loglevel", "error", "-i", sourcePath, "-c", "copy", "-movflags", "+faststart", "-f", "mp4", outputPath];
+  return ["-y", "-loglevel", "error", "-copyts", "-i", sourcePath, "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", outputPath];
 }
 
 async function verifyRemuxOutput(ffprobeBin: string, sourcePath: string, outputPath: string): Promise<void> {

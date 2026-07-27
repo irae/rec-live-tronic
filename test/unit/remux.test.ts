@@ -17,16 +17,19 @@ const execFileAsync = promisify(execFile);
 const ffmpegBin = process.env.REC_LIVE_TEST_FFMPEG_BIN ?? "ffmpeg";
 const ffprobeBin = process.env.REC_LIVE_TEST_FFPROBE_BIN ?? "ffprobe";
 
-t.test("buildRemuxArgv emits copy, faststart, explicit mp4 format, and the tmp-safe output path", (t) => {
+t.test("buildRemuxArgv emits copy, faststart, explicit mp4 format, copyts, and the tmp-safe output path", (t) => {
   const argv = buildRemuxArgv("/source/path.ts", "/output/path.mp4.tmp");
   t.same(argv, [
     "-y",
     "-loglevel",
     "error",
+    "-copyts",
     "-i",
     "/source/path.ts",
     "-c",
     "copy",
+    "-avoid_negative_ts",
+    "make_zero",
     "-movflags",
     "+faststart",
     "-f",
@@ -72,6 +75,43 @@ t.test("remuxToMp4 produces a verified mp4 from a real .ts and removes the .tmp"
 
     // Verify temporary file was cleaned up
     t.rejects(stat(join(root, "output.mp4.tmp")), "temporary .tmp file does not exist");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+t.test("remuxToMp4 preserves a source video PTS gap so output duration still agrees with source (no collapse)", async (t) => {
+  // Real streamlink HLS captures contain video stalls -- stretches where the
+  // video PTS jumps forward tens of seconds while audio keeps flowing. Under a
+  // naive `-c copy` remux (no -copyts) ffmpeg's mpegts discontinuity handling
+  // collapses the gap out of the video timeline, so the remuxed output's overall
+  // format=duration diverges from the source's -- exactly what made
+  // verifyRemuxOutput's 1-second duration-agreement check reject two real
+  // production recordings. This fixture reproduces that: video frames from
+  // t=20..60 are dropped (a 40s gap, past ffmpeg's discontinuity threshold)
+  // while audio stays continuous for the full 90s. Before the -copyts fix, the
+  // remuxed output's duration diverged from the source by more than 1s and
+  // verifyRemuxOutput rejected it.
+  const root = await mkdtemp(join(tmpdir(), "rec-live-tronic-remux-gap-"));
+  const sourcePath = join(root, "source.ts");
+  const outputPath = join(root, "output.mp4");
+  try {
+    await execFileAsync(ffmpegBin, [
+      "-y",
+      "-f", "lavfi", "-i", "testsrc2=duration=90:size=64x64:rate=30",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=90",
+      "-vf", "select='if(between(t,20,60),0,1)'", "-fps_mode", "passthrough",
+      "-c:v", "libx264", "-g", "30", "-c:a", "aac", "-f", "mpegts", sourcePath,
+    ]);
+
+    // Should succeed -- with the -copyts fix, output duration agrees with source
+    // within verifyRemuxOutput's 1-second tolerance. Under the old buildRemuxArgv
+    // (no -copyts), this rejected with a "Duration mismatch" error.
+    await remuxToMp4(ffmpegBin, ffprobeBin, sourcePath, outputPath);
+
+    const output = await stat(outputPath);
+    t.ok(output.isFile(), "output .mp4 file exists");
+    t.ok(output.size > 0, "output .mp4 file is non-empty");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
