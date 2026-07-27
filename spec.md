@@ -99,6 +99,54 @@ safety net (its removal is deferred, later work — see Phase 6b). A failed or
 unverified remux keeps the `.ts` in place and served (extension-aware file
 route), with the real error logged — remux failure never breaks serving.
 
+## How stream gaps are handled
+
+A long-running live capture occasionally hits a genuine **stream
+discontinuity** — an upstream YouTube encoding or CDN hiccup, surfaced by
+streamlink's HLS reader (`[stream.hls][warning] Encountered a stream
+discontinuity …`). This is normal, expected behavior for an hours-long
+capture, not an app bug, and neither streamlink nor this app can prevent it
+outright; the recorder's segment-queue-deadline and stream-timeout flags only
+reduce how often a routine hiccup escalates into one.
+
+Such a discontinuity almost always holes **one** track, not both. For the
+affected stretch the interrupted track (usually video) carries literally zero
+packets — that data was never received — while the other track (usually audio)
+keeps flowing at its normal packet cadence, unbroken from before the gap to
+after it. The missing content is genuinely gone: not corruption, and not
+recoverable after the fact.
+
+The extraction pipeline must not let ffmpeg paper over that hole. Under a plain
+`-c copy` with no timestamp flags, ffmpeg's MPEG-TS handling "corrects" the
+large PTS jump in the interrupted track by packing that track's surviving
+packets contiguously — erasing the gap from that one track's timeline while the
+uninterrupted track keeps its true timing. The two then drift progressively out
+of sync from the gap onward: not a visible glitch but a silent, growing desync.
+The cut-extraction pipeline therefore preserves the source's original
+timestamps rather than auto-correcting, so a hole stays a hole and both tracks
+keep their real timing. The whole-recording remux stream-copies the capture
+as-is, with its ffprobe verification written to tolerate a mid-file
+discontinuity (which would otherwise re-emit stream info and look like duplicate
+streams) so a gap never fails the remux.
+
+Preserving the true timestamps means a real gap plays back honestly. The holed
+track has nothing to present for that stretch, so the player holds its last
+decoded state — a frozen video frame, or silence for an audio hole — which is
+standard MPEG-TS/MP4 player behavior, not a mechanism this app invents. The
+uninterrupted track plays normally and stays correctly aligned before, during,
+and after the gap. Nothing is dropped or fabricated: each track is preserved
+exactly as captured, independently of the other, and whatever was never
+captured simply stays missing. This is written down not because it is unusual
+but because a frozen frame beside continuous audio reads like a bug under
+incident pressure and is not — future contributors need the correct model
+rather than re-deriving it mid-incident. Detecting, counting, and surfacing gaps
+in the DB and UI is separate, not-yet-designed work (see `plan.md` Phase 7).
+
+Entry points: `src/api/cut-extract.ts` and `src/api/remux.ts` (the extraction
+and whole-recording remux pipelines); `src/reconciler/streamlink-command.ts`
+(the capture flags that reduce how often a hiccup escalates to a
+discontinuity).
+
 ## Data model (fields, not schema)
 
 - **recordings**: `id`, `url`, `title`, `stage?`/`artist?`/`venue?`/`event?`
