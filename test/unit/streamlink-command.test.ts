@@ -23,6 +23,7 @@ function makeRecording(overrides: Partial<Recording> = {}): Recording {
     tsPath: "/tmp/rec-3888b705b2f64a0ea49a059edb941198.ts",
     lastStartedBootId: null,
     lastStartedStopAt: null,
+    stallDetectedAt: null,
     version: 1,
     createdAt: "2026-07-21T19:00:00Z",
     updatedAt: "2026-07-21T19:00:00Z",

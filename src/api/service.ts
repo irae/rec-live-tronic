@@ -715,4 +715,12 @@ export class RecorderService {
       return mapRecording(result.value);
     } catch (error) { if (error instanceof AppError) throw error; console.error(`Failed to transition recording ${input.id}:`, error); throw new AppError("VALIDATION_ERROR", 400, error instanceof Error ? error.message : "Invalid transition"); }
   }
+
+  markStall(input: { id: string; stall_detected_at: unknown }): void {
+    const stallDetectedAt = input.stall_detected_at === null ? null : instant(input.stall_detected_at, "stall_detected_at");
+    try {
+      const changes = this.recordings.markStallDetectedAt(input.id, stallDetectedAt);
+      if (changes !== 1) throw new AppError("NOT_FOUND", 404, "Recording not found");
+    } catch (error) { if (error instanceof AppError) throw error; console.error(`Failed to mark stall for recording ${input.id}:`, error); throw new AppError("VALIDATION_ERROR", 400, error instanceof Error ? error.message : "Invalid stall update"); }
+  }
 }

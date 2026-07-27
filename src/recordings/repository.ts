@@ -33,6 +33,7 @@ export interface Recording {
   tsPath: string;
   lastStartedBootId: string | null;
   lastStartedStopAt: string | null;
+  stallDetectedAt: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -102,6 +103,7 @@ interface RecordingRow {
   ts_path: string;
   last_started_boot_id: string | null;
   last_started_stop_at: number | null;
+  stall_detected_at: number | null;
   version: number;
   created_at: number;
   updated_at: number;
@@ -110,7 +112,7 @@ interface RecordingRow {
 const selectColumns = `
   SELECT recordings.id, recordings.url, recordings.title, recordings.stage, recordings.artist, recordings.venue, recordings.event, recordings.trashed_at, recordings.cookie_id, cookies.path AS cookie_path,
          recordings.quality, recordings.start_at, recordings.stop_at, recordings.status, recordings.unit_name,
-         recordings.ts_path, recordings.last_started_boot_id, recordings.last_started_stop_at, recordings.cut_from_id, recordings.version, recordings.created_at, recordings.updated_at
+         recordings.ts_path, recordings.last_started_boot_id, recordings.last_started_stop_at, recordings.stall_detected_at, recordings.cut_from_id, recordings.version, recordings.created_at, recordings.updated_at
   FROM recordings LEFT JOIN cookies ON cookies.id = recordings.cookie_id`;
 
 function assertStatus(status: string): asserts status is RecordingStatus {
@@ -147,6 +149,7 @@ function mapRecording(row: RecordingRow): Recording {
     tsPath: row.ts_path,
     lastStartedBootId: row.last_started_boot_id,
     lastStartedStopAt: row.last_started_stop_at === null ? null : toRfc3339(row.last_started_stop_at),
+    stallDetectedAt: row.stall_detected_at === null ? null : toRfc3339(row.stall_detected_at),
     version: row.version,
     createdAt: toRfc3339(row.created_at),
     updatedAt: toRfc3339(row.updated_at),
@@ -395,6 +398,20 @@ export class RecordingRepository {
     const updatedAt = timestamp(now, "now");
     const result = this.database.prepare("UPDATE recordings SET ts_path = ?, updated_at = ? WHERE id = ?")
       .run(tsPath, updatedAt, id);
+    return result.changes;
+  }
+
+  // Records (or clears, with null) when the reconciler first detected that a
+  // still-scheduled-window recording's unit exited early -- the anchor for the
+  // bounded stall-retry window in reconcileOnce. Like updateTsPath, this is
+  // internal reconciler housekeeping and deliberately does NOT bump `version`:
+  // a user editing the recording (e.g. its title) mid-stall-retry must not get
+  // a spurious CAS "changed concurrently" conflict from this bookkeeping write.
+  // Returns rows affected so a caller can detect a row purged out from under it.
+  markStallDetectedAt(id: string, stallDetectedAt: UtcInstant | null, now?: UtcInstant): number {
+    const value = stallDetectedAt === null ? null : timestamp(stallDetectedAt, "stallDetectedAt");
+    const result = this.database.prepare("UPDATE recordings SET stall_detected_at = ?, updated_at = ? WHERE id = ?")
+      .run(value, timestamp(now, "now"), id);
     return result.changes;
   }
 

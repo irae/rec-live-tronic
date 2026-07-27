@@ -14,7 +14,7 @@ import { CutDraftRepository } from "../../src/recordings/cut-draft-repository.js
 import { CookieRepository } from "../../src/cookies/repository.js";
 import { RecorderService } from "../../src/api/service.js";
 import type { SystemdClient } from "../../src/systemd/client.js";
-import { createPrivateTransitionClient, reconcileOnce } from "../../src/reconciler/reconcile-once.js";
+import { createPrivateStallClient, createPrivateTransitionClient, reconcileOnce } from "../../src/reconciler/reconcile-once.js";
 import { buildTransientProperties } from "../../src/reconciler/streamlink-command.js";
 
 const execFileAsync = promisify(execFile);
@@ -52,7 +52,7 @@ async function createRecording(startAt: string, stopAt: string): Promise<{ id: s
 }
 
 async function tick(now: string): Promise<void> {
-  await reconcileOnce(new Date(now), "boot-a", { config, recordings, systemd, transition: await createPrivateTransitionClient(config.privateSocketPath) });
+  await reconcileOnce(new Date(now), "boot-a", { config, recordings, systemd, transition: await createPrivateTransitionClient(config.privateSocketPath), markStall: await createPrivateStallClient(config.privateSocketPath) });
 }
 
 t.before(async () => {
@@ -102,16 +102,29 @@ t.test("converges cancelled, missed, early-exit, and reboot recovery state", asy
   await tick("2030-01-02T00:02:00Z");
   t.equal(recordings.getById(missed.id)?.status, "missed");
 
-  const early = await createRecording("2030-01-03T00:00:00Z", "2030-01-03T00:10:00Z");
+  // Early exit while still inside the scheduled window: the reconciler now
+  // treats a same-boot early exit as a possibly-survivable stall and enters a
+  // bounded retry window (relaunch) before ever completing. Uses a 30-min
+  // schedule so every tick below stays active, and the default 180s stall
+  // window.
+  const early = await createRecording("2030-01-03T00:00:00Z", "2030-01-03T00:30:00Z");
   await tick("2030-01-03T00:01:00Z");
+  t.equal(recordings.getById(early.id)?.status, "recording");
   systemd.live.delete(`${early.id}.service`);
   await tick("2030-01-03T00:02:00Z");
+  t.equal(recordings.getById(early.id)?.status, "recording", "first early exit relaunches instead of completing");
+  t.equal(recordings.getById(early.id)?.stallDetectedAt, "2030-01-03T00:02:00.000Z", "stall onset recorded on first detection");
+  systemd.live.delete(`${early.id}.service`);
+  await tick("2030-01-03T00:03:00Z");
+  t.equal(recordings.getById(early.id)?.status, "recording", "still-down within the window relaunches again");
+  t.equal(recordings.getById(early.id)?.stallDetectedAt, "2030-01-03T00:02:00.000Z", "stall onset is unchanged across retries");
+  systemd.live.delete(`${early.id}.service`);
+  await tick("2030-01-03T00:05:30Z");
   const earlyRow = recordings.getById(early.id);
-  t.equal(earlyRow?.status, "failed");
-  // The stream ended early (unit gone before the scheduled 00:10 stop), so
-  // stop_at is corrected to the reconcile tick time (00:02) rather than the
-  // original schedule.
-  t.equal(earlyRow?.stopAt, "2030-01-03T00:02:00.000Z", "stop_at reflects the early-stop time, not the schedule");
+  t.equal(earlyRow?.status, "failed", "gives up and completes once the retry window is exhausted");
+  // stop_at is dated to when the stall was first detected (00:02), not the
+  // final give-up tick (00:05:30), so the dead retry period isn't counted.
+  t.equal(earlyRow?.stopAt, "2030-01-03T00:02:00.000Z", "stop_at reflects the first stall-detection time, not the final give-up");
 
   const cancelled = await createRecording("2030-01-03T01:00:00Z", "2030-01-03T01:10:00Z");
   await tick("2030-01-03T01:01:00Z");
@@ -130,7 +143,10 @@ t.test("converges cancelled, missed, early-exit, and reboot recovery state", asy
   t.equal(recordings.getById(reboot.id)?.status, "recording");
   systemd.live.delete(`${reboot.id}.service`);
   await tick("2030-01-04T00:03:00Z");
-  t.equal(recordings.getById(reboot.id)?.status, "failed");
+  // An early exit after adoption enters the bounded stall-retry window
+  // (relaunch) rather than completing immediately.
+  t.equal(recordings.getById(reboot.id)?.status, "recording");
+  t.equal(recordings.getById(reboot.id)?.stallDetectedAt, "2030-01-04T00:03:00.000Z");
 });
 
 t.test("adopts a scheduled live unit with a fresh backstop without refreshing active units", async (t) => {
@@ -239,7 +255,7 @@ t.test("a purge racing an in-flight remux does not leave an orphaned .mp4 on dis
       privateSocketPath: join(orphanRoot, "run", "api.sock"),
       streamlinkBin: "streamlink", ffmpegBin, ffprobeBin,
       oembedEndpoint: "http://127.0.0.1:1/oembed",
-      reconcileIntervalSeconds: 30, runtimeSafetySeconds: 60, stopTimeoutSeconds: 30,
+      reconcileIntervalSeconds: 30, runtimeSafetySeconds: 60, stopTimeoutSeconds: 30, stallRetryWindowSeconds: 180,
     };
 
     const testRecordings = new RecordingRepository(database);

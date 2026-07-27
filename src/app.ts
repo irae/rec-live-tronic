@@ -248,4 +248,7 @@ function addPrivateRoutes(app: express.Express, recorder: RecorderService): void
   app.post("/internal/recordings/:id/transition", express.json({ limit: "16kb" }), (request, response, next) => {
     try { response.json({ recording: recorder.transition({ id: request.params.id, ...request.body }) }); } catch (error) { next(error); }
   });
+  app.post("/internal/recordings/:id/stall", express.json({ limit: "16kb" }), (request, response, next) => {
+    try { recorder.markStall({ id: request.params.id, ...request.body }); response.status(204).end(); } catch (error) { next(error); }
+  });
 }

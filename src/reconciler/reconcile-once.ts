@@ -16,6 +16,7 @@ export interface ReconcileDependencies {
   recordings: { list(): Recording[] };
   systemd: SystemdClient;
   transition(recording: Recording, status: RecordingStatus, bootId?: string, startedStopAt?: string, correctedStopAt?: string): Promise<"updated" | "conflict" | "not_found">;
+  markStall(recording: Recording, stallDetectedAt: string | null): Promise<"updated" | "not_found">;
 }
 
 export async function createPrivateTransitionClient(socketPath: string): Promise<ReconcileDependencies["transition"]> {
@@ -28,6 +29,22 @@ export async function createPrivateTransitionClient(socketPath: string): Promise
         else if (response.statusCode === 404) resolve("not_found");
         else if (response.statusCode === 409) resolve("conflict");
         else reject(new Error(`private transition API returned ${response.statusCode}`));
+      });
+    });
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+export async function createPrivateStallClient(socketPath: string): Promise<ReconcileDependencies["markStall"]> {
+  return async (recording, stallDetectedAt) => new Promise((resolve, reject) => {
+    const body = JSON.stringify({ stall_detected_at: stallDetectedAt });
+    const req = request({ socketPath, path: `/internal/recordings/${encodeURIComponent(recording.id)}/stall`, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (response) => {
+      response.resume();
+      response.once("end", () => {
+        if (response.statusCode === 204) resolve("updated");
+        else if (response.statusCode === 404) resolve("not_found");
+        else reject(new Error(`private stall API returned ${response.statusCode}`));
       });
     });
     req.once("error", reject);
@@ -130,6 +147,10 @@ export async function reconcileOnce(now: Date, bootId: string, deps: ReconcileDe
       continue;
     }
     if (live) {
+      // Back live (or still live) within the launch window: if we had recorded
+      // a stall for an earlier early-exit, clear it so a future stall on this
+      // same recording gets its own fresh bounded retry window.
+      if (recording.stallDetectedAt !== null) await deps.markStall(recording, null);
       continue;
     } else if (recording.lastStartedBootId !== bootId) {
       await deps.systemd.startRecording(recording, deps.config, runtimeCap(stop, nowMs, deps.config.runtimeSafetySeconds));
@@ -138,10 +159,24 @@ export async function reconcileOnce(now: Date, bootId: string, deps: ReconcileDe
       if (outcome === "updated") summary.transitioned += 1;
     } else {
       // The unit exited on its own strictly before the scheduled stop_at, on
-      // the same boot that started it: the live stream ended early. Correct
-      // stop_at to now so the recording's window reflects when it actually
-      // ended rather than its original schedule.
-      await complete(recording, deps, summary, now.toISOString());
+      // the same boot that started it. This is EITHER a genuinely-ended live
+      // stream OR a survivable stall that tripped streamlink's queue-deadline/
+      // stream-timeout while the stream is still live. We can't tell the two
+      // apart from the exit alone, so give a bounded retry window: relaunch
+      // fresh (--hls-live-restart re-enters the DVR window, recovering much of
+      // the gap) and only complete for real once the window since the first
+      // detected exit is exhausted with the unit still down.
+      const stallSince = recording.stallDetectedAt === null ? nowMs : Date.parse(recording.stallDetectedAt);
+      if (nowMs - stallSince < deps.config.stallRetryWindowSeconds * 1000) {
+        await relaunchWithFreshCap(recording, runtimeCap(stop, nowMs, deps.config.runtimeSafetySeconds), deps, summary);
+        if (recording.stallDetectedAt === null) await deps.markStall(recording, now.toISOString());
+      } else {
+        // Retry window exhausted, still down: give up and complete, dating the
+        // end to when the stall was first detected (the last known-live moment)
+        // rather than now, so the recording's window doesn't include the dead
+        // retry period.
+        await complete(recording, deps, summary, recording.stallDetectedAt ?? now.toISOString());
+      }
     }
   }
   return summary;

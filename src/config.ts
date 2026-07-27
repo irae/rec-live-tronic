@@ -17,6 +17,7 @@ export interface Config {
   reconcileIntervalSeconds: number;
   runtimeSafetySeconds: number;
   stopTimeoutSeconds: number;
+  stallRetryWindowSeconds: number;
 }
 
 type Environment = NodeJS.ProcessEnv;
@@ -77,5 +78,6 @@ export function loadConfig(env: Environment = process.env): Config {
     reconcileIntervalSeconds: positiveInteger(env.REC_LIVE_RECONCILE_INTERVAL_SECONDS, 10, "REC_LIVE_RECONCILE_INTERVAL_SECONDS"),
     runtimeSafetySeconds: positiveInteger(env.REC_LIVE_RUNTIME_SAFETY_SECONDS, 120, "REC_LIVE_RUNTIME_SAFETY_SECONDS"),
     stopTimeoutSeconds: positiveInteger(env.REC_LIVE_STOP_TIMEOUT_SECONDS, 30, "REC_LIVE_STOP_TIMEOUT_SECONDS"),
+    stallRetryWindowSeconds: positiveInteger(env.REC_LIVE_STALL_RETRY_WINDOW_SECONDS, 180, "REC_LIVE_STALL_RETRY_WINDOW_SECONDS"),
   };
 }

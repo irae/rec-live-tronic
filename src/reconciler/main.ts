@@ -5,7 +5,7 @@ import { assertSupportedNodeVersion, loadConfig } from "../config.js";
 import { openDatabase } from "../db/connection.js";
 import { RecordingRepository } from "../recordings/repository.js";
 import { UserSystemdClient } from "../systemd/client.js";
-import { createPrivateTransitionClient, reconcileOnce } from "./reconcile-once.js";
+import { createPrivateStallClient, createPrivateTransitionClient, reconcileOnce } from "./reconcile-once.js";
 
 export async function runOnce(): Promise<void> {
   assertSupportedNodeVersion();
@@ -18,6 +18,7 @@ export async function runOnce(): Promise<void> {
       recordings: new RecordingRepository(database),
       systemd: new UserSystemdClient(),
       transition: await createPrivateTransitionClient(config.privateSocketPath),
+      markStall: await createPrivateStallClient(config.privateSocketPath),
     });
     console.log(JSON.stringify({ event: "reconcile_complete", ...summary }));
   } finally { database.close(); }
