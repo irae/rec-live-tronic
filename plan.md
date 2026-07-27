@@ -547,7 +547,16 @@ dialog). This connects to the PTS-gap collapse/preservation fixes in the remux
 and cut-extraction pipelines (commit `4427cda`, and the `remux.ts` equivalent
 `b5bdb68`): this phase is about making the recording lifecycle correctly aware
 of and honest about those gaps, not just handling them safely at the file
-level. No schema, API shape, or implementation sequence is decided here.
+level. Gap detection is required in two forms, not one: (a) a standalone
+script/methodology for ad hoc agent diagnostics (per the gap-scan methodology in
+`docs/capture-reliability-recommendations.md` §2 and `docs/capture-gap-diagnostics.md`),
+AND (b) production code performing equivalent detection as a normal part of the
+recording lifecycle (e.g. at remux time, when the file is already being read and
+verified), persisting its results so they feed the DB and, in turn, the UI — this
+is a user-facing value in its own right, either reassuring the owner nothing is
+silently wrong or motivating future reliability work, not merely an agent
+debugging convenience. No schema, API shape, or implementation sequence is
+decided here.
 
 ### Phase 8 — synthetic regression fixtures from real-data investigations
 
