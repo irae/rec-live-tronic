@@ -32,6 +32,16 @@ export function buildStreamlinkArgs(recording: Recording): string[] {
     // coverage above, instead of the 60s default's razor-thin margin.
     "--stream-timeout",
     "120",
+    // Per-segment retry budget: segment-level retry is the only mechanism
+    // that can recover a transiently-unfetchable segment within a stall. The
+    // deadline above ensures we survive long stalls, but segments inside the
+    // stall still need adequate retry attempts/timeout. Without raising these,
+    // streamlink skips segments after 3×10s, leaving permanent gaps even though
+    // the stream remains live.
+    "--stream-segment-attempts",
+    "8",
+    "--stream-segment-timeout",
+    "20",
     "--progress",
     "no",
   ];

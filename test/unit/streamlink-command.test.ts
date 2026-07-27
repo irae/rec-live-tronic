@@ -51,6 +51,17 @@ t.test("buildStreamlinkArgs still restarts from the live edge and retries indefi
   t.end();
 });
 
+t.test("buildStreamlinkArgs includes generous per-segment retry attempts and timeout to recover transient segment failures", (t) => {
+  const args = buildStreamlinkArgs(makeRecording());
+  const attemptsIndex = args.indexOf("--stream-segment-attempts");
+  t.ok(attemptsIndex >= 0, "passes --stream-segment-attempts");
+  t.equal(args[attemptsIndex + 1], "8");
+  const timeoutIndex = args.indexOf("--stream-segment-timeout");
+  t.ok(timeoutIndex >= 0, "passes --stream-segment-timeout");
+  t.equal(args[timeoutIndex + 1], "20");
+  t.end();
+});
+
 t.test("buildStreamlinkArgs still validates quality and appends cookie/url/quality args unchanged", (t) => {
   t.throws(() => buildStreamlinkArgs(makeRecording({ quality: "not-a-quality" })), TypeError);
   const withCookie = buildStreamlinkArgs(makeRecording({ cookiePath: "/some/cookie/path" }));
