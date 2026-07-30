@@ -86,7 +86,7 @@ Reconciler tick responsibilities:
 1. `scheduled` & `start_at <= now < stop_at` & no unit → launch, mark `recording`.
 2. elapsed `scheduled` with a live unit (launch/claim interruption) → stop it, then mark `recorded` when a file exists or `failed` otherwise.
 3. `recording` & `now >= stop_at` → `systemctl stop`, mark `recorded`.
-4. `recording` & unit gone early (crash/stream ended) → mark `recorded` (file exists) or `failed`.
+4. `recording` & unit gone early on the same boot → treated as a possibly-survivable stall, not proof the stream ended: relaunch the unit and keep retrying while the unit stays down, within a bounded window (`REC_LIVE_STALL_RETRY_WINDOW_SECONDS`, default 180s; first detection tracked in `stall_detected_at`, cleared if the unit comes back live). Only once the window is exhausted, mark `recorded` (file exists) or `failed`, correcting `stop_at` back to the first stall detection so the recording's window reflects when capture actually ended rather than the schedule.
 5. `cancelled` with a live unit → `systemctl stop`, mark `cancelled`.
 6. Reboot recovery (rule 1 covers it) / `missed` when window fully elapsed with no file or launch evidence.
 
@@ -106,8 +106,10 @@ discontinuity** — an upstream YouTube encoding or CDN hiccup, surfaced by
 streamlink's HLS reader (`[stream.hls][warning] Encountered a stream
 discontinuity …`). This is normal, expected behavior for an hours-long
 capture, not an app bug, and neither streamlink nor this app can prevent it
-outright; the recorder's segment-queue-deadline and stream-timeout flags only
-reduce how often a routine hiccup escalates into one.
+outright; the recorder's stall-resilience flags (segment-queue deadline,
+stream timeout, per-segment retry budget) and the reconciler's bounded
+stall-retry relaunch only reduce how often a routine hiccup escalates into
+one.
 
 Such a discontinuity almost always holes **one** track, not both. For the
 affected stretch the interrupted track (usually video) carries literally zero
@@ -210,6 +212,12 @@ Ops: `GET /health`. *(`GET /recordings/:id/log`, to tail streamlink output over 
 ## Recorder invocation notes
 
 - Base flags: `--hls-live-restart`, `--retry-streams 5`, `--retry-max 0`, `--http-cookies-file <cookie>`, output `.ts`.
+- Stall-resilience flags: `--stream-segmented-queue-deadline 12`,
+  `--stream-timeout 120`, `--stream-segment-attempts 8`,
+  `--stream-segment-timeout 20` — let a transient HLS hiccup resolve itself
+  without streamlink exiting, and give segments inside a stall a real retry
+  budget instead of skipping them into permanent holes (see
+  `src/reconciler/streamlink-command.ts` for the per-flag reasoning).
 - **Do not** route through the old `yt-dlp --downloader ffmpeg` path — that caused expiring-token 403s. streamlink is primary; keep yt-dlp only as a manual fallback.
 - Cookie file chosen per-recording via `cookie_id`; two recordings can use two different cookie files at once.
 

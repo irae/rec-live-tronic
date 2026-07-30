@@ -76,6 +76,14 @@ decisions are omitted (see `CHANGELOG.md` and git log for history).
   every 10 seconds. Live control commits SQLite first, then acts on the unit
   immediately (`PATCH stop_at` refreshes the backstop; cancellation stops the
   unit at once) instead of waiting for the next tick.
+- A unit that exits on its own before `stop_at` on the same boot is treated
+  as a possibly-survivable stall, not proof the stream ended: the reconciler
+  relaunches it and keeps retrying within a bounded window
+  (`REC_LIVE_STALL_RETRY_WINDOW_SECONDS`, default 180s; onset tracked in
+  `stall_detected_at` via a separate, non-version-bumping private-socket
+  call, cleared on recovery). Only when the window is exhausted does it
+  complete the recording, correcting `stop_at` back to the first stall
+  detection so the stored window reflects when capture actually ended.
 - The internal `last_started_boot_id` field distinguishes a transient unit
   lost during reboot (relaunch within the active window) from a unit that
   ended on the current boot (finalize according to file presence).
@@ -200,11 +208,10 @@ inserted after Phase 7; the former Phase 8 (audio-only) is now **Phase 9** and
 the former Phase 9 (candidates) is now **Phase 10**.
 
 **Versioning convention.** Completing Phase N bumps `package.json`'s `version`
-to `0.N.0` (release-facing name: Beta N — see `CHANGELOG.md`). Phases 0–5 are
-shipped, so the current version is `0.5.0`; completing **Phase 6a** ends by
-bumping to `0.6.0` (Phase 6b, being deferred later work, doesn't gate this
-bump and doesn't necessarily need one of its own — decide when it's picked
-up).
+to `0.N.0` (release-facing name: Beta N — see `CHANGELOG.md`). Phases 0–5 and
+6a are shipped, so the current version is `0.6.0` (Phase 6b, being deferred
+later work, didn't gate that bump and doesn't necessarily need one of its own
+— decide when it's picked up).
 
 ### Phase 2 — web client — done
 
@@ -230,7 +237,7 @@ Preview-then-promote Trim/Split over finished recordings via keyframe-snapped
 `ffmpeg -c copy` extraction, with lineage (`cut_from_id`) and full per-piece
 metadata on Keep. See `CHANGELOG.md` — Beta 5.
 
-### Phase 6a — MP4 transition (drop mpegts.js)
+### Phase 6a — MP4 transition (drop mpegts.js) — done
 
 **Complexity: Medium.** Serve every finished recording as **MP4** (H.264+AAC
 stream copy, `-movflags +faststart`) instead of raw MPEG-TS, so in-browser
@@ -481,20 +488,20 @@ t.test("permanent delete removes the .mp4 and its leftover .ts sibling");
 ```
 
 **Acceptance criteria — what "Phase 6a done" looks like.**
-- [ ] The release build image contains ffmpeg again and the real-ffmpeg unit
+- [x] The release build image contains ffmpeg again and the real-ffmpeg unit
       test runs un-skipped.
-- [ ] A freshly-captured recording is automatically remuxed to `.mp4` on
+- [x] A freshly-captured recording is automatically remuxed to `.mp4` on
       finalize and plays via plain `<video>` in Chrome, Safari, and Firefox.
-- [ ] Every pre-existing recording was backfilled to `.mp4` by the curl route,
+- [x] Every pre-existing recording was backfilled to `.mp4` by the curl route,
       with every `.ts` file still intact on disk (6a never deletes one).
-- [ ] `mpegts.js` is gone from the client and from `package.json`.
-- [ ] Cut previews and promoted pieces are `.mp4` end to end; re-cutting a
+- [x] `mpegts.js` is gone from the client and from `package.json`.
+- [x] Cut previews and promoted pieces are `.mp4` end to end; re-cutting a
       backfilled recording works.
-- [ ] A failed remux leaves the row serving its `.ts` (extension-aware route)
+- [x] A failed remux leaves the row serving its `.ts` (extension-aware route)
       with the real error logged.
-- [ ] curl parity holds for the backfill route — no browser-only path.
-- [ ] `package.json` is `0.6.0`; `CHANGELOG.md` has the Beta 6 entry.
-- [ ] A fresh-context MAX-tier implementation review has run and any bugs it
+- [x] curl parity holds for the backfill route — no browser-only path.
+- [x] `package.json` is `0.6.0`; `CHANGELOG.md` has the Beta 6 entry.
+- [x] A fresh-context MAX-tier implementation review has run and any bugs it
       found are fixed; the owner has completed
       `agent-communications/testing-plan-mp4-transition.md` and any bugs
       found there are fixed too.
@@ -663,15 +670,6 @@ only the live verification step. Schedule a short recording, stop/restart the
 dedicated user manager or reboot `irae-sheeta` during its window, and confirm
 reconciliation resumes appending to the same `.ts` with a recalculated safety
 cap.
-
-**Firefox playback.** Deliberately dropped for now, not investigated. The
-`RecordingDetail.vue` player (mpegts.js over MSE) has only been verified on
-Chromium-based browsers and Safari; Firefox was reported broken (loaded a
-CSP-blocked error page, likely Firefox's own internal interstitial rather
-than anything our app sends — we confirmed no CSP header exists anywhere in
-this app) and set aside rather than chased live. The Phase 6 MP4 transition
-likely fixes this outright (plain `<video src>` MP4 is Firefox-native); confirm
-during Phase 6 verification instead of building anything here.
 
 ## Operational invariants
 
