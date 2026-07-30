@@ -533,6 +533,16 @@ should not be re-litigated:
   Beta 6 entry or a small Beta 6b addendum — decide when this is planned) and
   a version bump if the versioning convention calls for one at that point.
 
+### Phase 6c — delete `.log` on trash purge (small, standalone)
+
+**Complexity: Trivial.** `purgeOne()` (`src/api/service.ts:629`) unlinks `tsPath`
+and its sibling `.ts`/`.mp4` but never touches `<id>.log` (written only once,
+at unit-launch time, by `streamlink-command.ts:62`) — so both manual
+permanent-delete and the 30-day auto-sweep leak an orphaned `.log` per purged
+recording forever, with no row left to trace it back to. Add an unlink of
+`<recordingsDir>/<id>.log` (ENOENT tolerated, like the existing sibling-file
+cleanup) alongside `purgeOne`'s existing unlinks.
+
 ### Phase 7 — duration correctness + stream-gap tracking
 
 **Not yet planned in detail — scope reserved, design pending.** Verify and
