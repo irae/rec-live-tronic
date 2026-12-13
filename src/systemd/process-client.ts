@@ -14,8 +14,18 @@ interface Capture {
   stopping?: Promise<StopResult>;
 }
 
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
 export class ProcessClient implements SystemdClient {
   private readonly captures = new Map<string, Capture>();
+  private shuttingDown = false;
 
   constructor(private readonly stopTimeoutSeconds: number) {}
 
@@ -30,29 +40,37 @@ export class ProcessClient implements SystemdClient {
   async startRecording(recording: Recording, config: Config, seconds: number): Promise<void> {
     const name = recording.unitName;
     assertRecordingUnitName(name);
+    if (this.shuttingDown) throw new Error("Recorder is shutting down");
     if (this.captures.has(name)) throw new Error(`Already recording ${name}`);
     const args = buildStreamlinkArgs(recording, recording.cookiePath ?? undefined);
     const output = openSync(recording.tsPath, "a", 0o660);
-    let child: ChildProcess;
+    const { promise: closed, resolve } = Promise.withResolvers<void>();
+    let capture: Capture;
     try {
       const log = openSync(join(config.recordingsDir, `${recording.id}.log`), "a", 0o660);
       try {
-        child = spawn(config.streamlinkBin, args, { stdio: ["ignore", output, log] });
+        const child = spawn(config.streamlinkBin, args, { detached: true, stdio: ["ignore", output, log] });
+        capture = { child, closed };
       } finally { closeSync(log); }
     } finally { closeSync(output); }
 
-    const closed = new Promise<void>((resolve) => {
-      child.once("close", (code, signal) => {
-        clearTimeout(capture.deadline);
-        this.captures.delete(name);
-        console.log("Capture closed", name, code, signal);
-        resolve();
-      });
-    });
-    const capture: Capture = { child, closed };
+    const { child } = capture;
     this.captures.set(name, capture);
+    child.once("close", (code, signal) => {
+      clearTimeout(capture.deadline);
+      if (this.captures.get(name) === capture) this.captures.delete(name);
+      signalGroup(child, "SIGKILL");
+      console.log("Capture closed", name, code, signal);
+      resolve();
+    });
     child.on("error", (error) => console.error("Capture error", name, error));
-    await once(child, "spawn");
+    try {
+      await once(child, "spawn");
+    } catch (error) {
+      this.captures.delete(name);
+      resolve();
+      throw error;
+    }
     await this.updateRuntimeMax(name, seconds);
   }
 
@@ -73,10 +91,15 @@ export class ProcessClient implements SystemdClient {
     return capture.stopping;
   }
 
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    await Promise.all(Array.from(this.captures.keys(), (name) => this.stopRecording(name)));
+  }
+
   private async stop(capture: Capture): Promise<StopResult> {
     clearTimeout(capture.deadline);
-    capture.child.kill("SIGTERM");
-    const force = setTimeout(() => capture.child.kill("SIGKILL"), this.stopTimeoutSeconds * 1000);
+    signalGroup(capture.child, "SIGTERM");
+    const force = setTimeout(() => signalGroup(capture.child, "SIGKILL"), this.stopTimeoutSeconds * 1000);
     await capture.closed;
     clearTimeout(force);
     return { confirmed: true };

@@ -27,14 +27,15 @@ process.once("SIGINT", () => shutdown.abort());
 while (!shutdown.signal.aborted) {
   try {
     await reconcileOnce(new Date(), bootId, deps);
+  } catch (error) {
+    console.error("Reconciliation failed", error);
+  }
+  try {
     await delay(config.reconcileIntervalSeconds * 1000, undefined, { signal: shutdown.signal });
   } catch (error) {
-    if (shutdown.signal.aborted) break;
-    console.error("Reconciliation failed", error);
-    await delay(config.reconcileIntervalSeconds * 1000);
+    if (!shutdown.signal.aborted) throw error;
   }
 }
 
 database.close();
-await server.close();
-await Promise.all(Array.from(await systemd.listRecordingUnits(), (name) => systemd.stopRecording(name)));
+await Promise.all([systemd.shutdown(), server.close()]);
