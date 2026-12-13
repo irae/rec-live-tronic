@@ -11,7 +11,7 @@ FROM node:24-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/streamlink \
-    && /opt/streamlink/bin/pip install --no-cache-dir streamlink==8.4.0 \
+    && /opt/streamlink/bin/pip install --no-cache-dir streamlink==8.6.3 \
     && ln -s /opt/streamlink/bin/streamlink /usr/local/bin/streamlink \
     && install -d -o node -g node -m 750 /run/rec-live-tronic
 WORKDIR /app
