@@ -9,7 +9,7 @@ function safeUrl(value: string): string {
   return url.toString();
 }
 
-export function buildStreamlinkArgs(recording: Recording): string[] {
+export function buildStreamlinkArgs(recording: Recording, cookiePath = "/run/rec-live-tronic/streamlink-cookie"): string[] {
   if (!quality.test(recording.quality)) throw new TypeError("Invalid recorder quality");
   const args = [
     "--hls-live-restart",
@@ -45,7 +45,7 @@ export function buildStreamlinkArgs(recording: Recording): string[] {
     "--progress",
     "no",
   ];
-  if (recording.cookiePath) args.push("--http-cookies-file", "/run/rec-live-tronic/streamlink-cookie");
+  if (recording.cookiePath) args.push("--http-cookies-file", cookiePath);
   args.push("--stdout", safeUrl(recording.url), recording.quality);
   return args;
 }

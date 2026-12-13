@@ -11,7 +11,7 @@ import { openDatabase } from "./db/connection.js";
 import { migrateDatabase } from "./db/migrate.js";
 import { RecordingRepository } from "./recordings/repository.js";
 import { CutDraftRepository } from "./recordings/cut-draft-repository.js";
-import { UserSystemdClient } from "./systemd/client.js";
+import { UserSystemdClient, type SystemdClient } from "./systemd/client.js";
 
 export interface RunningServer {
   close(): Promise<void>;
@@ -33,7 +33,7 @@ function close(server: Server): Promise<void> {
   return new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
 }
 
-export async function startServer(config: Config = loadConfig(), nodeVersion = process.versions.node): Promise<RunningServer> {
+export async function startServer(config: Config = loadConfig(), nodeVersion = process.versions.node, systemd: SystemdClient = new UserSystemdClient()): Promise<RunningServer> {
   assertSupportedNodeVersion(nodeVersion);
   // 2770 (setgid) so files created inside are shared with the rec-media
   // group, matching install-root.sh's `install -d -m 2770` provisioning;
@@ -68,7 +68,7 @@ export async function startServer(config: Config = loadConfig(), nodeVersion = p
     return { process: "ok", sqlite, recordings, dependencies };
   };
 
-  const recorder = new RecorderService(new RecordingRepository(database), new CookieRepository(database), config, new UserSystemdClient(), new CutDraftRepository(database));
+  const recorder = new RecorderService(new RecordingRepository(database), new CookieRepository(database), config, systemd, new CutDraftRepository(database));
   const publicServer = createServer(createApp({ health, recorder, config }));
   const privateServer = createServer(createApp({ health, recorder, privateApi: true }));
   try {
