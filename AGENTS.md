@@ -1,6 +1,6 @@
 # Local Development — Agent Setup
 
-This document covers how to set up and run the development environment locally. Refer to `README.md` for more detailed information on installation, deployment, and configuration.
+This document covers local development. See [installation and operations](docs/install-and-operations.md) for deployment and configuration.
 
 ## Best practices:
 
@@ -63,11 +63,11 @@ Run the test suite (builds first, then runs tap):
 npm test
 ```
 
-All tests should pass (currently 104/104).
+All tests should pass.
 
 ## Quick API Sanity Checks
 
-The backend serves a health check and JSON routes. Examples from `README.md`:
+The backend serves a health check and JSON routes. Adjust these examples to your stream and schedule.
 
 ```sh
 curl http://127.0.0.1:8787/health
@@ -83,7 +83,7 @@ curl 'http://127.0.0.1:8787/recordings?status=scheduled'
 curl http://127.0.0.1:8787/recordings/rec-REPLACE_ME
 ```
 
-Full API reference and response shapes are documented in `README.md` under "Phase 0 curl API".
+See the [HTTP API reference](docs/api.md) for request and response fields.
 
 ## Logs on the live host (`irae-sheeta`)
 
