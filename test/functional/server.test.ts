@@ -159,38 +159,41 @@ t.test("keeps reconciler transitions off TCP while accepting them on the private
   t.match(privateResponse.body, { recording: { id: createdBody.recording.id, status: "recording", version: 1 } });
 });
 
+async function createFinishedTsRecording(base: string, title: string, fixtureConfig: Config = config): Promise<string> {
+  const created = await fetch(`${base}/recordings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      url: "https://www.youtube.com/watch?v=finished-fixture",
+      title,
+      start_at: "2099-01-01T00:00:00Z",
+      stop_at: "2099-01-01T01:00:00Z",
+    }),
+  });
+  if (created.status !== 201) throw new Error(`Failed to create fixture recording: ${created.status}`);
+  const createdBody = await created.json() as { recording: { id: string } };
+  const id = createdBody.recording.id;
+  await finishTsRecording(id, fixtureConfig);
+  return id;
+}
+
+async function finishTsRecording(id: string, fixtureConfig: Config): Promise<void> {
+  await writeFile(join(fixtureConfig.recordingsDir, `${id}.ts`), `source content for ${id}`);
+  const database = openDatabase(fixtureConfig.databasePath);
+  try {
+    database.prepare("UPDATE recordings SET status = 'recorded' WHERE id = ?").run(id);
+  } finally {
+    database.close();
+  }
+}
+
 t.test("serves a finished recording's file", async (t) => {
   const address = running.publicServer.address();
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=phase03",
-      title: "file serve test",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  const testContent = "test video content";
-  await writeFile(join(root, "recordings", `${id}.ts`), testContent);
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "file serve test");
+  const testContent = `source content for ${id}`;
   const fileResponse = await fetch(`${base}/recordings/${id}/file`);
   t.equal(fileResponse.status, 200);
   t.equal(fileResponse.headers.get("Content-Type"), "video/mp2t");
@@ -372,34 +375,8 @@ t.test("moves a finished recording to trash instead of purging it", async (t) =>
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=delete-test-1",
-      title: "delete test 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  const testContent = "test video content for delete";
+  const id = await createFinishedTsRecording(base, "delete test 1");
   const filePath = join(root, "recordings", `${id}.ts`);
-  await writeFile(filePath, testContent);
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
   const trashResponse = await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   t.equal(trashResponse.status, 204);
   const getAfterTrash = await fetch(`${base}/recordings/${id}`);
@@ -440,33 +417,8 @@ t.test("leaves no dangling row and no orphaned file after a permanent delete", a
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=delete-test-3",
-      title: "delete test 3",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
+  const id = await createFinishedTsRecording(base, "delete test 3");
   const filePath = join(root, "recordings", `${id}.ts`);
-  await writeFile(filePath, "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   const deleteResponse = await fetch(`${base}/recordings/${id}/trash`, { method: "DELETE" });
   t.equal(deleteResponse.status, 204);
@@ -481,32 +433,7 @@ t.test("excludes trashed recordings from the default and status-filtered listing
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=trash-filter-1",
-      title: "trash filter 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "trash filter 1");
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   const defaultList = await fetch(`${base}/recordings`);
   const defaultBody = await defaultList.json() as { recordings: { id: string }[] };
@@ -523,32 +450,7 @@ t.test("lists only trashed recordings via ?trashed=true", async (t) => {
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=trash-list-1",
-      title: "trash list 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "trash list 1");
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   const trashedList = await fetch(`${base}/recordings?trashed=true`);
   const trashedBody = await trashedList.json() as { recordings: { id: string }[] };
@@ -561,32 +463,7 @@ t.test("restores a trashed recording back into the archive listing", async (t) =
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=restore-1",
-      title: "restore 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "restore 1");
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   const restoreResponse = await fetch(`${base}/recordings/${id}/restore`, { method: "POST" });
   t.equal(restoreResponse.status, 200);
@@ -624,33 +501,8 @@ t.test("permanently deletes a trashed recording's file and row", async (t) => {
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=perm-delete-1",
-      title: "perm delete 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
+  const id = await createFinishedTsRecording(base, "perm delete 1");
   const filePath = join(root, "recordings", `${id}.ts`);
-  await writeFile(filePath, "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   const permanentResponse = await fetch(`${base}/recordings/${id}/trash`, { method: "DELETE" });
   t.equal(permanentResponse.status, 204);
@@ -665,32 +517,7 @@ t.test("rejects permanent delete of a recording that is not in trash", async (t)
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=perm-delete-reject-1",
-      title: "perm delete reject 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "perm delete reject 1");
   const permanentResponse = await fetch(`${base}/recordings/${id}/trash`, { method: "DELETE" });
   t.equal(permanentResponse.status, 409);
 });
@@ -700,38 +527,10 @@ t.test("permanent delete removes the .mp4 and its leftover .ts sibling", async (
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=purge-sibling-1",
-      title: "purge sibling 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-
-  // Create both .ts and .mp4 files on disk to simulate a backfilled recording
+  const id = await createFinishedTsRecording(base, "purge sibling 1");
   const tsFilePath = join(root, "recordings", `${id}.ts`);
   const mp4FilePath = join(root, "recordings", `${id}.mp4`);
-  await writeFile(tsFilePath, "test content");
   await writeFile(mp4FilePath, "test mp4 content");
-
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
 
   // Update the recording's ts_path to point to .mp4 (simulating a backfilled recording)
   const apiDatabase = openDatabase(config.databasePath);
@@ -784,32 +583,7 @@ t.test("re-trashing an already-trashed recording is a no-op that does not reset 
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=re-trash-1",
-      title: "re-trash 1",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "test content");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
+  const id = await createFinishedTsRecording(base, "re-trash 1");
   const firstTrash = await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   t.equal(firstTrash.status, 204);
 
@@ -853,32 +627,7 @@ t.test("purges only trash older than thirty days on the startup sweep", async (t
     }
 
     async function createTrashedRecording(urlSuffix: string): Promise<string> {
-      const created = await fetch(`${base(sweepServer)}/recordings`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          url: `https://www.youtube.com/watch?v=${urlSuffix}`,
-          title: urlSuffix,
-          start_at: "2099-01-01T00:00:00Z",
-          stop_at: "2099-01-01T01:00:00Z",
-        }),
-      });
-      const createdBody = await created.json() as { recording: { id: string; version: number } };
-      const id = createdBody.recording.id;
-      const transitionPath = `/internal/recordings/${id}/transition`;
-      await privateRequest(join(sweepRoot, "run", "api.sock"), transitionPath, {
-        expected_status: "scheduled",
-        expected_version: createdBody.recording.version,
-        status: "recording",
-      });
-      const recording = await fetch(`${base(sweepServer)}/recordings/${id}`);
-      const recordingBody = await recording.json() as { recording: { version: number } };
-      await writeFile(join(sweepRoot, "recordings", `${id}.ts`), "test content");
-      await privateRequest(join(sweepRoot, "run", "api.sock"), transitionPath, {
-        expected_status: "recording",
-        expected_version: recordingBody.recording.version,
-        status: "recorded",
-      });
+      const id = await createFinishedTsRecording(base(sweepServer), urlSuffix, sweepConfig);
       await fetch(`${base(sweepServer)}/recordings/${id}/file`, { method: "DELETE" });
       return id;
     }
@@ -1100,37 +849,8 @@ t.test("serves a finished recording file as an attachment when download=1", asyn
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
 
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=download-test-1",
-      title: "My Cool Recording",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  const testContent = "test video content for download";
-  await writeFile(join(root, "recordings", `${id}.ts`), testContent);
-
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
-
+  const id = await createFinishedTsRecording(base, "My Cool Recording");
+  const testContent = `source content for ${id}`;
   const fileResponse = await fetch(`${base}/recordings/${id}/file?download=1`);
   t.equal(fileResponse.status, 200);
   t.match(
@@ -1146,7 +866,7 @@ t.test("serves a finished recording's file with a friendly filename in the URL p
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "friendly url path test");
+  const id = await createFinishedTsRecording(base, "friendly url path test");
 
   const response = await fetch(`${base}/recordings/${id}/file/${encodeURIComponent("friendly url path test.ts")}`);
   t.equal(response.status, 200);
@@ -1158,7 +878,7 @@ t.test("sets an inline Content-Disposition with the recording's title on the pla
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "inline disposition test");
+  const id = await createFinishedTsRecording(base, "inline disposition test");
 
   const response = await fetch(`${base}/recordings/${id}/file`);
   t.equal(response.status, 200);
@@ -1172,7 +892,7 @@ t.test("serves a .ts recording with video/mp2t Content-Type and .ts filename", a
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "ts file serving test");
+  const id = await createFinishedTsRecording(base, "ts file serving test");
 
   const inlineResponse = await fetch(`${base}/recordings/${id}/file`);
   t.equal(inlineResponse.status, 200);
@@ -1199,37 +919,8 @@ t.test("serves a trashed recording's file for download", async (t) => {
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
 
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=download-trash-test",
-      title: "Trashed Recording",
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-
-  const recording = await fetch(`${base}/recordings/${id}`);
-  const recordingBody = await recording.json() as { recording: { version: number } };
-  const testContent = "test video content for trashed download";
-  await writeFile(join(root, "recordings", `${id}.ts`), testContent);
-
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recordingBody.recording.version,
-    status: "recorded",
-  });
-
+  const id = await createFinishedTsRecording(base, "Trashed Recording");
+  const testContent = `source content for ${id}`;
   // Trash the recording
   await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
 
@@ -1282,25 +973,6 @@ t.test("creates a now-mode recording that starts at the current time", async (t)
   t.equal(fetchedBody.recording.status, "scheduled");
 });
 
-// Drives a fresh recording all the way to `recorded` via the private
-// transition socket (mirrors the "serves a finished recording's file" setup)
-// so the finished-recording edit tests have a real terminal-status row.
-async function seedRecordedRecording(base: string, title: string): Promise<string> {
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ url: "https://www.youtube.com/watch?v=phase04a", title, start_at: "2099-01-01T00:00:00Z", stop_at: "2099-01-01T01:00:00Z" }),
-  });
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, { expected_status: "scheduled", expected_version: createdBody.recording.version, status: "recording" });
-  const mid = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), "capture");
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, { expected_status: "recording", expected_version: mid.recording.version, status: "recorded" });
-  return id;
-}
-
 t.test("allows editing metadata and stop_at, but not quality or start_at, on a running recording", async (t) => {
   const address = running.publicServer.address();
   t.ok(address && typeof address !== "string");
@@ -1347,7 +1019,7 @@ t.test("edits title and stage on a finished recording via PATCH", async (t) => {
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "original finished title");
+  const id = await createFinishedTsRecording(base, "original finished title");
   const patched = await fetch(`${base}/recordings/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "renamed after capture", stage: "Second Stage" }) });
   t.equal(patched.status, 200);
   const fetched = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { title: string; stage: string | null; status: string } };
@@ -1361,7 +1033,7 @@ t.test("allows editing start/stop but rejects quality on a finished recording", 
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "editable-window recording");
+  const id = await createFinishedTsRecording(base, "editable-window recording");
   const startResponse = await fetch(`${base}/recordings/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ start_at: "2099-01-01T00:30:00Z" }) });
   t.equal(startResponse.status, 200);
   const stopResponse = await fetch(`${base}/recordings/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ stop_at: "2099-01-01T02:00:00Z" }) });
@@ -1381,7 +1053,7 @@ t.test("clears stage when PATCHed with an empty stage on a finished recording", 
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "Artist - Main Stage - Fest");
+  const id = await createFinishedTsRecording(base, "Artist - Main Stage - Fest");
   const before = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { stage: string | null } };
   t.equal(before.recording.stage, "Main Stage");
   const patched = await fetch(`${base}/recordings/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ stage: "" }) });
@@ -1395,7 +1067,7 @@ t.test("edits artist, venue, and event on a finished recording via PATCH", async
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "metadata edit target");
+  const id = await createFinishedTsRecording(base, "metadata edit target");
   const patched = await fetch(`${base}/recordings/${id}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
@@ -1415,7 +1087,7 @@ t.test("leaves the title unchanged when editing metadata fields on a finished re
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "title should stay put");
+  const id = await createFinishedTsRecording(base, "title should stay put");
   const patched = await fetch(`${base}/recordings/${id}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
@@ -1431,7 +1103,7 @@ t.test("still allows editing start/stop but rejects quality on a finished record
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await seedRecordedRecording(base, "editable-window metadata recording");
+  const id = await createFinishedTsRecording(base, "editable-window metadata recording");
   for (const patch of [{ start_at: "2099-01-01T00:30:00Z" }, { stop_at: "2099-01-01T02:00:00Z" }]) {
     const response = await fetch(`${base}/recordings/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) });
     t.equal(response.status, 200);
@@ -1488,14 +1160,7 @@ t.test("reports is_recording true only while a recording is active", async (t) =
     });
     const during = await (await fetch(`${base}/recordings`)).json() as { is_recording: boolean };
     t.equal(during.is_recording, true);
-    const recording = await fetch(`${base}/recordings/${id}`);
-    const recordingBody = await recording.json() as { recording: { version: number } };
-    await writeFile(join(flagRoot, "recordings", `${id}.ts`), "content");
-    await privateRequest(join(flagRoot, "run", "api.sock"), transitionPath, {
-      expected_status: "recording",
-      expected_version: recordingBody.recording.version,
-      status: "recorded",
-    });
+    await finishTsRecording(id, flagConfig);
     const after = await (await fetch(`${base}/recordings`)).json() as { is_recording: boolean };
     t.equal(after.is_recording, false);
   } finally {
@@ -1506,41 +1171,11 @@ t.test("reports is_recording true only while a recording is active", async (t) =
 
 // -- Phase 5: the Cut workflow (trim & split) --------------------------------
 
-async function createFinishedRecording(base: string, title: string): Promise<string> {
-  const created = await fetch(`${base}/recordings`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      url: "https://www.youtube.com/watch?v=cut-workflow",
-      title,
-      start_at: "2099-01-01T00:00:00Z",
-      stop_at: "2099-01-01T01:00:00Z",
-    }),
-  });
-  if (created.status !== 201) throw new Error(`Failed to create fixture recording: ${created.status}`);
-  const createdBody = await created.json() as { recording: { id: string; version: number } };
-  const id = createdBody.recording.id;
-  const transitionPath = `/internal/recordings/${id}/transition`;
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "scheduled",
-    expected_version: createdBody.recording.version,
-    status: "recording",
-  });
-  const recording = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { version: number } };
-  await writeFile(join(root, "recordings", `${id}.ts`), `source content for ${id}`);
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
-    expected_status: "recording",
-    expected_version: recording.recording.version,
-    status: "recorded",
-  });
-  return id;
-}
-
 t.test("creates a trim cut draft with one preview piece from a finished recording", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "trim draft test");
+  const id = await createFinishedTsRecording(base, "trim draft test");
   const response = await fetch(`${base}/recordings/${id}/cut`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1561,7 +1196,7 @@ t.test("creates a split cut draft with N+1 preview pieces", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "split draft test");
+  const id = await createFinishedTsRecording(base, "split draft test");
   const response = await fetch(`${base}/recordings/${id}/cut`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1616,7 +1251,7 @@ t.test("rejects out-of-order or out-of-range offsets (400)", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "malformed offsets test");
+  const id = await createFinishedTsRecording(base, "malformed offsets test");
   const outOfRange = await fetch(`${base}/recordings/${id}/cut`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1641,7 +1276,7 @@ t.test("regenerating a cut for a source reuses its single active draft (no secon
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "regenerate draft test");
+  const id = await createFinishedTsRecording(base, "regenerate draft test");
   const first = await fetch(`${base}/recordings/${id}/cut`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1666,7 +1301,7 @@ t.test("range-serves a preview piece for playback", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "piece file route test");
+  const id = await createFinishedTsRecording(base, "piece file route test");
   const response = await fetch(`${base}/recordings/${id}/cut`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1707,7 +1342,7 @@ t.test("keep promotes selected pieces to recorded recordings with cut_from_id se
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep trim source");
+  const id = await createFinishedTsRecording(base, "keep trim source");
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
   const response = await fetch(`${base}/recordings/${id}/cut/${draft.id}/keep`, {
     method: "POST",
@@ -1733,7 +1368,7 @@ t.test("keep defaults derived start_at/stop_at to real clock times from the sour
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep wall-clock source");
+  const id = await createFinishedTsRecording(base, "keep wall-clock source");
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
   const response = await fetch(`${base}/recordings/${id}/cut/${draft.id}/keep`, {
     method: "POST",
@@ -1749,7 +1384,7 @@ t.test("keep defaults derived start_at/stop_at to real clock times from the sour
   t.equal(body.recordings[0]!.startAt, "2099-01-01T00:05:00.000Z");
   t.equal(body.recordings[0]!.stopAt, "2099-01-01T00:10:00.000Z");
 
-  const editId2 = await createFinishedRecording(base, "keep wall-clock override source");
+  const editId2 = await createFinishedTsRecording(base, "keep wall-clock override source");
   const draft2 = await createTrimDraft(base, editId2, "5:00", "10:00");
   const editedResponse = await fetch(`${base}/recordings/${editId2}/cut/${draft2.id}/keep`, {
     method: "POST",
@@ -1766,7 +1401,7 @@ t.test("keep on a trim defaults to keeping the single piece; split keeps only ch
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
 
-  const trimId = await createFinishedRecording(base, "keep trim default source");
+  const trimId = await createFinishedTsRecording(base, "keep trim default source");
   const trimDraft = await createTrimDraft(base, trimId, "5:00", "10:00");
   const trimResponse = await fetch(`${base}/recordings/${trimId}/cut/${trimDraft.id}/keep`, {
     method: "POST",
@@ -1776,7 +1411,7 @@ t.test("keep on a trim defaults to keeping the single piece; split keeps only ch
   const trimBody = await trimResponse.json() as { recordings: unknown[] };
   t.equal(trimBody.recordings.length, 1);
 
-  const splitId = await createFinishedRecording(base, "keep split selected source");
+  const splitId = await createFinishedTsRecording(base, "keep split selected source");
   const splitDraft = await createSplitDraft(base, splitId, ["20:00", "40:00"]);
   const splitResponse = await fetch(`${base}/recordings/${splitId}/cut/${splitDraft.id}/keep`, {
     method: "POST",
@@ -1794,7 +1429,7 @@ t.test("keep applies per-piece artist/venue/event/stage overrides", async (t) =>
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
 
-  const id = await createFinishedRecording(base, "keep field overrides source");
+  const id = await createFinishedTsRecording(base, "keep field overrides source");
   await fetch(`${base}/recordings/${id}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
@@ -1833,7 +1468,7 @@ t.test("promoted recordings are listed, served, and re-cuttable like any other r
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep re-cuttable source");
+  const id = await createFinishedTsRecording(base, "keep re-cuttable source");
   const draft = await createTrimDraft(base, id, "5:00", "20:00");
   const keepResponse = await fetch(`${base}/recordings/${id}/cut/${draft.id}/keep`, {
     method: "POST",
@@ -1862,8 +1497,8 @@ t.test("GET /recordings?cut_from=<id> returns the source's derived recordings", 
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "cut_from filter source");
-  const other = await createFinishedRecording(base, "cut_from filter unrelated");
+  const id = await createFinishedTsRecording(base, "cut_from filter source");
+  const other = await createFinishedTsRecording(base, "cut_from filter unrelated");
   const draft = await createSplitDraft(base, id, ["20:00", "40:00"]);
   await fetch(`${base}/recordings/${id}/cut/${draft.id}/keep`, {
     method: "POST",
@@ -1881,7 +1516,7 @@ t.test("leaves the source .ts untouched after cut, and renames+trashes the sourc
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "source untouched test");
+  const id = await createFinishedTsRecording(base, "source untouched test");
   const before = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { title: string; tsPath?: string; trashedAt: string | null } };
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
   const afterCut = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: unknown };
@@ -1903,7 +1538,7 @@ t.test("keep renames the source with an \"(original recording)\" suffix and move
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep rename trash source");
+  const id = await createFinishedTsRecording(base, "keep rename trash source");
   const before = await (await fetch(`${base}/recordings/${id}`)).json() as { recording: { trashedAt: string | null } };
   t.equal(before.recording.trashedAt, null);
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
@@ -1924,7 +1559,7 @@ t.test("rejects an invalid title override without orphaning renamed piece files"
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep bad title override source");
+  const id = await createFinishedTsRecording(base, "keep bad title override source");
   const draft = await createSplitDraft(base, id, ["20:00", "40:00"]);
   const response = await fetch(`${base}/recordings/${id}/cut/${draft.id}/keep`, {
     method: "POST",
@@ -1950,7 +1585,7 @@ t.test("rejects cutting a trashed recording", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "trashed source cut test");
+  const id = await createFinishedTsRecording(base, "trashed source cut test");
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
   const trashResponse = await fetch(`${base}/recordings/${id}/file`, { method: "DELETE" });
   t.equal(trashResponse.status, 204);
@@ -1974,7 +1609,7 @@ t.test("keep 404s when the draft or source is missing, and 409s when not preview
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "keep error cases source");
+  const id = await createFinishedTsRecording(base, "keep error cases source");
   const missingSource = await fetch(`${base}/recordings/rec-nonexistent/cut/cut-nonexistent/keep`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   t.equal(missingSource.status, 404);
   const missingDraft = await fetch(`${base}/recordings/${id}/cut/cut-nonexistent/keep`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
@@ -1989,7 +1624,7 @@ t.test("abandoning a draft removes its working folder and row", async (t) => {
   const address = running.publicServer.address();
   if (!address || typeof address === "string") return t.fail("no public listener");
   const base = `http://127.0.0.1:${address.port}`;
-  const id = await createFinishedRecording(base, "abandon draft source");
+  const id = await createFinishedTsRecording(base, "abandon draft source");
   const draft = await createTrimDraft(base, id, "5:00", "10:00");
   const { existsSync } = await import("node:fs");
   t.equal(existsSync(join(root, "recordings", id)), true);
@@ -2034,33 +1669,11 @@ t.test("sweepStaleCutDrafts removes previewing drafts (and folders) older than t
       return `http://127.0.0.1:${address.port}`;
     }
 
-    async function createFinished(urlSuffix: string): Promise<string> {
-      const created = await fetch(`${base(sweepServer)}/recordings`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          url: `https://www.youtube.com/watch?v=${urlSuffix}`,
-          title: urlSuffix,
-          start_at: "2099-01-01T00:00:00Z",
-          stop_at: "2099-01-01T01:00:00Z",
-        }),
-      });
-      const createdBody = await created.json() as { recording: { id: string; version: number } };
-      const id = createdBody.recording.id;
-      const transitionPath = `/internal/recordings/${id}/transition`;
-      await privateRequest(join(sweepRoot, "run", "api.sock"), transitionPath, { expected_status: "scheduled", expected_version: createdBody.recording.version, status: "recording" });
-      const recording = await fetch(`${base(sweepServer)}/recordings/${id}`);
-      const recordingBody = await recording.json() as { recording: { version: number } };
-      await writeFile(join(sweepRoot, "recordings", `${id}.ts`), `source content for ${id}`);
-      await privateRequest(join(sweepRoot, "run", "api.sock"), transitionPath, { expected_status: "recording", expected_version: recordingBody.recording.version, status: "recorded" });
-      return id;
-    }
-
-    const staleId = await createFinished("cut-sweep-stale");
+    const staleId = await createFinishedTsRecording(base(sweepServer), "cut-sweep-stale", sweepConfig);
     const staleDraftResponse = await fetch(`${base(sweepServer)}/recordings/${staleId}/cut`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "trim", start: "5:00", end: "10:00" }) });
     const staleDraftBody = await staleDraftResponse.json() as { draft: { id: string } };
 
-    const freshId = await createFinished("cut-sweep-fresh");
+    const freshId = await createFinishedTsRecording(base(sweepServer), "cut-sweep-fresh", sweepConfig);
     const freshDraftResponse = await fetch(`${base(sweepServer)}/recordings/${freshId}/cut`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "trim", start: "5:00", end: "10:00" }) });
     const freshDraftBody = await freshDraftResponse.json() as { draft: { id: string } };
 
@@ -2089,12 +1702,22 @@ t.test("sweepStaleCutDrafts removes previewing drafts (and folders) older than t
 });
 
 t.test("backfill-mp4 remuxes every remaining .ts row and re-runs clean", async (t) => {
-  const address = running.publicServer.address();
+  const backfillConfig = {
+    ...config,
+    databasePath: join(root, "state", "backfill.sqlite"),
+    privateSocketPath: join(root, "run", "backfill.sock"),
+  };
+  const backfillServer = await startServer(backfillConfig, "24.0.0");
+  t.teardown(() => backfillServer.close());
+  const address = backfillServer.publicServer.address();
   t.ok(address && typeof address !== "string");
   if (!address || typeof address === "string") return;
   const base = `http://127.0.0.1:${address.port}`;
 
-  // Create and finalize a recorded row with .ts tsPath
+  const pendingId = await createFinishedTsRecording(base, "pending backfill", backfillConfig);
+  const trashResponse = await fetch(`${base}/recordings/${pendingId}/file`, { method: "DELETE" });
+  t.equal(trashResponse.status, 204);
+
   const created = await fetch(`${base}/recordings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -2110,7 +1733,7 @@ t.test("backfill-mp4 remuxes every remaining .ts row and re-runs clean", async (
   const transitionPath = `/internal/recordings/${id}/transition`;
 
   // Transition to recording
-  await privateRequest(join(root, "run", "api.sock"), transitionPath, {
+  await privateRequest(backfillConfig.privateSocketPath, transitionPath, {
     expected_status: "scheduled",
     expected_version: createdBody.recording.version,
     status: "recording",
@@ -2121,27 +1744,23 @@ t.test("backfill-mp4 remuxes every remaining .ts row and re-runs clean", async (
   const recordingBody = await recording.json() as { recording: { version: number } };
   const filePath = join(root, "recordings", `${id}.ts`);
   await writeFile(filePath, "test video content");
-  const transitionResponse = await privateRequest(join(root, "run", "api.sock"), transitionPath, {
+  const transitionResponse = await privateRequest(backfillConfig.privateSocketPath, transitionPath, {
     expected_status: "recording",
     expected_version: recordingBody.recording.version,
     status: "recorded",
   });
   t.equal(transitionResponse.status, 200);
 
-  // Call backfill-mp4 immediately: the fire-and-forget remux from transition
-  // may or may not have already landed this row on .mp4 by now (both are
-  // racy by design -- neither the live hook nor this call awaits the other),
-  // so this only asserts the response shape and that OUR row isn't reported
-  // failed; whether it shows up as "remuxed" (backfill won the race) or
-  // "skipped" (the live hook already finished it) is not deterministic and
-  // both are correct outcomes.
+  // Only backfill can convert the trashed fixture. The live hook may have
+  // already started or finished remuxing the other recording.
   const backfillResponse = await fetch(`${base}/recordings/backfill-mp4`, { method: "POST" });
   t.equal(backfillResponse.status, 200);
   const backfillBody = await backfillResponse.json() as { remuxed: number; skipped: number; failed: string[] };
   t.equal(typeof backfillBody.remuxed, "number");
   t.equal(typeof backfillBody.skipped, "number");
   t.ok(Array.isArray(backfillBody.failed));
-  t.ok(!backfillBody.failed.includes(id));
+  t.same(backfillBody.failed, []);
+  t.ok(backfillBody.remuxed >= 1, "backfill converts the pending TS fixture");
 
   // Regardless of which path won, the row must land on .mp4 -- but if
   // backfill's own attempt lost the in-flight race to the live hook, backfill
@@ -2153,7 +1772,7 @@ t.test("backfill-mp4 remuxes every remaining .ts row and re-runs clean", async (
   // test above).
   let tsPath = "";
   for (let attempt = 0; attempt < 20; attempt++) {
-    const checkDatabase = openDatabase(config.databasePath);
+    const checkDatabase = openDatabase(backfillConfig.databasePath);
     try {
       tsPath = (checkDatabase.prepare("SELECT ts_path FROM recordings WHERE id = ?").get(id) as { ts_path: string }).ts_path;
     } finally {
@@ -2169,6 +1788,6 @@ t.test("backfill-mp4 remuxes every remaining .ts row and re-runs clean", async (
   t.equal(secondBackfillResponse.status, 200);
   const secondBackfillBody = await secondBackfillResponse.json() as { remuxed: number; skipped: number; failed: string[] };
   t.equal(secondBackfillBody.remuxed, 0);
-  t.ok(secondBackfillBody.skipped >= 1);
+  t.equal(secondBackfillBody.skipped, 2);
   t.equal(secondBackfillBody.failed.length, 0);
 });
